@@ -1,0 +1,204 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>ASCII tulip</title>
+<meta name="description" content="A single 3D tulip drawn live in coloured ASCII text characters. It grows from the grass, blooms, sways in the wind and drops petals at night. Viewers drag to turn it, tap to blow a gust, change its colour, and draw it out of their own words. Generative art, text art, digital flower.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Gloock&family=JetBrains+Mono:wght@700&family=Figtree:wght@400;600&display=swap">
+<style>
+:root{color-scheme:dark;--bg:#1a1020;--ink:#fbeef0;--dim:#c4adbd;--line:#5b4461;--field:#2a1b31;--hot:#ff8fa3}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%;margin:0}
+body{display:flex;flex-direction:column;background:var(--bg);color:var(--ink);font:16px/1.4 Figtree,system-ui,sans-serif;overflow:hidden}
+#stage{flex:1;position:relative;min-height:0}
+canvas{position:absolute;inset:0;width:100%;height:100%;cursor:grab;touch-action:none}
+canvas:active{cursor:grabbing}
+header{position:absolute;top:18px;left:max(5vw,16px,env(safe-area-inset-left,0px));max-width:15em;pointer-events:none}
+h1{margin:0;font:400 clamp(30px,5vw,46px)/1.05 Gloock,Georgia,serif}
+header p{margin:6px 0 0;color:var(--dim)}
+form{display:flex;flex-wrap:wrap;gap:12px 20px;align-items:center;justify-content:center;padding-block:12px calc(14px + env(safe-area-inset-bottom,0px));padding-left:max(5vw,16px,env(safe-area-inset-left,0px));padding-right:max(5vw,16px,env(safe-area-inset-right,0px))}
+fieldset{display:flex;gap:2px;border:0;margin:0;padding:0}
+legend{position:absolute;clip-path:inset(50%)}
+fieldset label{display:grid;place-items:center;width:44px;height:44px;cursor:pointer}
+fieldset input{position:absolute;opacity:0}
+i{width:28px;height:28px;border-radius:50% 50% 46% 46%;background:var(--c);outline:2px solid transparent;outline-offset:3px}
+input:checked+i{outline-color:var(--ink)}
+input:focus-visible+i{outline-color:var(--hot)}
+#words{flex:0 1 300px;height:44px;padding:0 14px;font:inherit;color:var(--ink);background:var(--field);border:1px solid var(--line);border-radius:8px}
+#words::placeholder{color:var(--dim)}
+button{height:44px;padding:0 18px;font:600 16px Figtree,system-ui,sans-serif;color:var(--bg);background:var(--hot);border:0;border-radius:8px;cursor:pointer}
+button.b{color:var(--ink);background:none;border:1px solid var(--line)}
+#words:focus-visible,button:focus-visible{outline:2px solid var(--hot);outline-offset:2px}
+@media(max-width:600px){#words{flex:1 1 100%;order:-1}form{gap:10px 12px}button{padding:0 14px}}
+</style>
+</head>
+<body>
+<div id="stage">
+  <canvas id="art" role="img" aria-label="A tulip made of text characters, growing, blooming and swaying in the wind"></canvas>
+  <header><h1>ASCII tulip</h1><p>Drag to turn it. Tap to blow.</p></header>
+</div>
+<form id="bar">
+  <input id="words" maxlength="60" autocomplete="off" aria-label="Words to draw the tulip with" placeholder="Draw it with your words">
+  <fieldset id="hues"><legend>Colour</legend></fieldset>
+  <button id="again">Bloom again</button>
+  <button id="pause" type="button" class="b" aria-pressed="false">Pause</button>
+</form>
+<script>
+{
+const $=id=>document.getElementById(id),{PI,sin,cos,exp,abs,min,max,sqrt,floor,random}=Math,TAU=PI*2;
+const HUES={pink:[[226,62,92],[255,196,200],[238,98,98],[255,214,196]],blue:[[44,84,220],[158,196,255],[76,70,214],[178,180,255]],
+  sunset:[[238,92,40],[255,208,124],[214,44,60],[255,164,112]],violet:[[128,66,190],[224,194,255],[186,70,170],[250,198,240]],white:[[232,212,196],[255,252,244],[238,220,214],[255,255,250]]};
+const RAMP='.:-=+*csoXO#%@',ROOT=-1.08,HEAD=.30;
+const ease=x=>(x=min(max(x,0),1),x*x*(3-2*x)),mix=(a,b,t)=>a+(b-a)*t,mix3=(a,b,t)=>[mix(a[0],b[0],t),mix(a[1],b[1],t),mix(a[2],b[2],t)];
+const calm=matchMedia('(prefers-reduced-motion: reduce)').matches;
+let hue=HUES[location.hash.slice(1)]?location.hash.slice(1):'pink',words='';
+
+// Repeatable randomness, so every visitor sees the same flower.
+let seed=7;const rnd=()=>(seed=(seed*16807)%2147483647)/2147483647,rr=(a,b)=>a+(b-a)*rnd();
+function noise(n,m){const g=Array.from({length:(n+2)*(m+2)},()=>rnd()*2-1);
+  return(s,u)=>{const x=s*n,y=u*m,i=floor(x),j=floor(y),a=ease(x-i),b=ease(y-j),w=m+2;
+    return mix(mix(g[i*w+j],g[i*w+j+1],b),mix(g[(i+1)*w+j],g[(i+1)*w+j+1],b),a)}}
+
+// ---- the flower, as a cloud of points. kind: 0 stem and leaves, 1 head, 2 grass ----
+let P,Q,N,C,B,K,count,petals=[];
+function build(h){
+  seed=7;const p=[],q=[],n=[],c=[],b=[],kd=[],num=l=>max(4,floor(l/h));
+  function sheet(a,d,at,col,birth,kind,out,at2){
+    const pos=new Float32Array((a+1)*(d+1)*3),I=(i,j)=>3*(i*(d+1)+j);
+    for(let i=0;i<=a;i++)for(let j=0;j<=d;j++)pos.set((at2||at)(i/a,j/d),I(i,j));
+    for(let i=0;i<=a;i++)for(let j=0;j<=d;j++){
+      const s=i/a,u=j/d,A=I(max(i-1,0),j),D=I(min(i+1,a),j),E=I(i,max(j-1,0)),F=I(i,min(j+1,d)),o=I(i,j);
+      const ax=pos[D]-pos[A],ay=pos[D+1]-pos[A+1],az=pos[D+2]-pos[A+2],bx=pos[F]-pos[E],by=pos[F+1]-pos[E+1],bz=pos[F+2]-pos[E+2];
+      let x=ay*bz-az*by,y=az*bx-ax*bz,z=ax*by-ay*bx;const l=sqrt(x*x+y*y+z*z)||1,O=out(s,u,pos,o),f=(x*O[0]+y*O[1]+z*O[2]<0?-1:1)/l;
+      const w=[pos[o],pos[o+1],pos[o+2]];
+      p.push(...(at2?at(s,u):w));q.push(...w);n.push(x*f,y*f,z*f);c.push(...col(s,u));b.push(birth(s));kd.push(kind)}
+  }
+  const pal=HUES[hue],round=(s,u)=>[cos(u*TAU),0,sin(u*TAU)];
+  sheet(num(1.8),num(.34),(t,u)=>{const r=.04-.008*t+.022*exp(-(((1-t)/.03)**2)),a=u*TAU;
+    return[.05*sin(PI*t)+r*cos(a),mix(ROOT,HEAD,t),r*sin(a)]},
+    (t,u)=>mix3([66,118,48],[142,184,88],t).map(v=>v*(1+.07*sin(6*u*TAU))),t=>.2+2.4*t,0,round);
+  for(const[a,reach,top,t0]of[[.35,.5,.18,.9],[2.75,.56,.02,1.2],[4.5,.34,-.1,1.6],[1.6,.3,-.42,1.9]]){
+    const ca=cos(a),sa=sin(a),ns=noise(26,5);
+    sheet(num(1.7),num(.42),(t,v)=>{const u=v*2-1,w=.15*sin(PI*(.1+.9*t))**.85,r=.03+reach*t**1.7+.55*w*u*u;
+      return[r*ca-w*u*sa,ROOT+(top-ROOT)*(t-.22*t**5)/.78+.012*sin(9*t+a)*u,r*sa+w*u*ca]},
+      (t,v)=>{const u=v*2-1,k=.9+.1*cos(u*24)-.22*exp(-((u/.07)**2))+.16*ns(t,v);
+        return mix3([42,98,50],[116,172,86],.75*t+.25*u*u).map(x=>x*k)},t=>t0+1.9*t,0,()=>[-ca,.6,-sa]);
+  }
+  for(let k=0;k<6;k++){
+    const inner=k%2,c0=pal[inner&&k%3?2:0],c1=pal[inner&&k%3?3:1],turn=rr(-.06,.06),tall=.72*rr(.95,1.06),ns=noise(20,14);
+    const pose=op=>(s,v)=>{const u=v*2-1,w=(.35+.65*sin(PI*min(.08+.75*s,1)))*sqrt(max(1-s**5,0)),a=.55+k*TAU/6+turn+.92*w*u;
+      let r=.285*(sin(PI*(.05+.76*s))**.62*(inner?.84:1)+op*(inner?.5:.78)*s**2.6);
+      r=r*(1+.05*(1-u*u)-.035*exp(-((u/.1)**2)))+.014*sin(5*u+2*k)*s**3;
+      return[r*cos(a),tall*(s*(inner?1.05:1)-.05*u*u*s-.13*op*s**4),r*sin(a)]};
+    sheet(num(1.05),num(.8),pose(0),(s,v)=>{const u=v*2-1,st=ns(s,v),pale=min(max(.8*abs(u)**2.4+.4*s**3+.3*st,0),1),g=1+.09*cos(u*34+st*4);
+      return mix3(mix3(c0,c1,pale),[206,208,120],.8*exp(-s/.08)).map(x=>x*g)},()=>0,1,(s,u,pos,o)=>[pos[o],0,pos[o+2]],pose(1));
+  }
+  for(let k=0;k<6;k++){const a=k*TAU/6+.3;
+    sheet(num(.4),num(.12),(t,u)=>{const r=t>.72?.022:.009,l=.03+.09*t;return[l*cos(a)+r*cos(u*TAU),.38*t,l*sin(a)+r*sin(u*TAU)]},
+      t=>t>.72?[92,50,62]:[226,214,130],()=>0,1,round)}
+  for(let i=0;i<520;i++){const x=rr(-3.4,3.4),z=rr(-1.1,.75),t=rr(.05,.17)*(1+.5*rnd()),l=rr(-.05,.05),m=num(t*1.4),g=rr(.7,1.1),b0=rr(0,1.2);
+    for(let j=0;j<=m;j++){const s=j/m;for(const e of[-.5,.5]){const w=[x+l*s*s+e*.012*(1-s),ROOT-.02+t*s,z];
+      p.push(...w);q.push(...w);n.push(0,.35,.8);c.push(...mix3([22,48,40],[64,110,66],s).map(v=>v*g));b.push(b0*.5+.5*s);kd.push(2)}}}
+  P=Float32Array.from(p);Q=Float32Array.from(q);N=Float32Array.from(n);C=Float32Array.from(c);B=Float32Array.from(b);K=Uint8Array.from(kd);count=B.length;
+}
+
+// ---- screen ----
+const cv=$('art'),g=cv.getContext('2d');
+let W,H,cols,rows,cw,ch,scale,zb,ow,mk,dp,t1,t2;
+function fit(){
+  const r=cv.getBoundingClientRect(),d=min(devicePixelRatio||1,2);if(!r.width||!r.height)return;
+  cw=min(max(r.width/150,5.4),9);ch=cw*2;cols=Math.ceil(r.width/cw);rows=Math.ceil(r.height/ch);
+  cv.width=r.width*d;cv.height=r.height*d;g.setTransform(d,0,0,d,0,0);g.textAlign='center';g.textBaseline='middle';
+  g.font=`700 ${ch*.86}px "JetBrains Mono",Menlo,Consolas,monospace`;
+  W=cols*2;H=rows*4;const top=r.width<700?.10:.02;scale=min(H*(1-top)/2.34,W/1.42);
+  zb=new Float32Array(W*H);ow=new Int32Array(W*H);mk=new Float32Array(W*H);dp=new Float32Array(W*H);t1=new Float32Array(W*H);t2=new Float32Array(W*H);
+  stars=Array.from({length:floor(cols*rows/110)},()=>[floor(random()*cols),floor(random()*rows*.86),random()*TAU]);
+  build(max(.78/scale,.0065));
+}
+let stars=[];
+function blur(a,r){ // two passes of a running average, across then down
+  for(let pass=0;pass<2;pass++){
+    for(let y=0;y<H;y++){let s=0,o=y*W;for(let x=-r;x<W;x++){if(x+r<W)s+=a[o+x+r];if(x-r-1>=0)s-=a[o+x-r-1];if(x>=0)t1[o+x]=s}}
+    for(let x=0;x<W;x++){let s=0;for(let y=-r;y<H;y++){if(y+r<H)s+=t1[(y+r)*W+x];if(y-r-1>=0)s-=t1[(y-r-1)*W+x];if(y>=0)a[y*W+x]=s/((2*r+1)**2)}}
+  }}
+
+let T=calm?9.5:0,yaw=0,spin=0,gust=0,gustV=0,paused=calm,drag=null;
+const L=[-.45,.65,.62].map(v=>v/1.004);
+function shed(n,x=0){for(let i=0;i<n;i++)petals.push({x:rr(-.25,.25)+x,y:rr(.6,1),z:rr(-.25,.3),vx:rr(-.1,.1),r:random()*TAU,s:rr(.03,.05),w:rr(1,2.4),c:random()})}
+function draw(dt){
+  const t=T,cy=cos(yaw),sy=sin(yaw),cp=cos(.18),sp=sin(.18),power=ease((t-1.5)/3);
+  const wind=power*(.09*sin(1.1*t)+.035*sin(2.7*t+1))+gust,wz=power*.05*sin(.8*t+2);
+  const grow=ease((t-2.4)/1.8),bloom=ease((t-4.2)/3)*(.74+.26*sin(.7*(t-7.2)));
+  zb.fill(-1e9);ow.fill(-1);
+  const oy=H*.5+scale*.06+(H/scale>2.6?(H/scale-2.6)*scale*.28:0);
+  const put=(x,y,z,i)=>{ // wind has been applied; turn, tilt, project
+    const X=x*cy+z*sy,Z0=-x*sy+z*cy,Y=y*cp-Z0*sp,Z=y*sp+Z0*cp,f=4.2/(4.2-Z)*scale,px=(W/2+X*f)|0,py=(oy-Y*f)|0;
+    if(px>=0&&px<W&&py>=0&&py<H){const o=py*W+px;if(Z>zb[o]){zb[o]=Z;ow[o]=i}}};
+  for(let i=0;i<count;i++){
+    const j=i*3,k=K[i];let x,y,z;
+    if(k===1){if(grow<.02)continue;x=grow*mix(P[j],Q[j],bloom);y=grow*mix(P[j+1],Q[j+1],bloom)+HEAD;z=grow*mix(P[j+2],Q[j+2],bloom)}
+    else{if(B[i]>t)continue;x=P[j];y=P[j+1];z=P[j+2]}
+    if(k===2){const u=(y-ROOT)/.2;x+=u*u*(wind*.12+.012*sin(2.2*t+x*4))}
+    else{const u=max((y-ROOT)/(HEAD-ROOT),0),b=u**1.7;x+=wind*b+power*.012*u*sin(3.1*t-4*y+5*x);z+=wz*b;y-=abs(wind)*.28*u*u}
+    put(x,y,z,i);
+  }
+  // Loose petals are drawn as little spinning ovals, numbered below zero.
+  petals.forEach((e,n)=>{e.x+=(e.vx+wind*1.6+.12*sin(e.w*t+e.r))*dt;e.y-=(.2+.07*sin(e.w*t*1.3+e.r))*dt;
+    const a=e.w*t+e.r,ca=cos(a),sa=sin(a),cb=cos(a*.7),st=.7/scale/e.s;
+    for(let u=-1;u<=1;u+=st)for(let v=-1;v<=1;v+=st)if(u*u+v*v<1)put(e.x+e.s*(u*ca-v*.65*sa*cb),e.y+e.s*(u*sa+v*.65*ca*cb),e.z+e.s*v*.6*sin(a*.7),-2-n)});
+  petals=petals.filter(e=>e.y>ROOT-.05&&abs(e.x)<4);
+  for(let o=0;o<ow.length;o++){const h=ow[o]!==-1;mk[o]=h?1:0;dp[o]=h?zb[o]:0}
+  const r=max(1,floor(scale*.022));blur(mk,r);blur(dp,r);
+
+  g.fillStyle='#1a1020';g.fillRect(0,0,cols*cw,rows*ch);
+  if(!words)for(const[x,y,f]of stars){const a=.25+.2*sin(1.5*t+f);g.fillStyle=`rgba(255,214,200,${a})`;g.fillText('.',(x+.5)*cw,(y+.5)*ch)}
+  const pal=HUES[hue],txt=words?[...words+' ']:null;
+  for(let R=0;R<rows;R++)for(let c=0;c<cols;c++){
+    let n=0,r0=0,g0=0,b0=0;
+    for(let y=0;y<4;y++)for(let x=0;x<2;x++){
+      const o=(R*4+y)*W+c*2+x,i=ow[o];if(i===-1)continue;n++;
+      let nx,ny,nz,cr,cg,cb;
+      if(i<-1){const e=petals[-2-i];const m=e?mix3(pal[0],pal[1],.3+.3*e.c):[0,0,0];[cr,cg,cb]=m;nx=0;ny=.5;nz=.8}
+      else{const j=i*3;nx=N[j]*cy+N[j+2]*sy;const q=-N[j]*sy+N[j+2]*cy;ny=N[j+1]*cp-q*sp;nz=N[j+1]*sp+q*cp;cr=C[j];cg=C[j+1];cb=C[j+2]}
+      let inside=1;if(nz<0){nx=-nx;ny=-ny;nz=-nz;inside=.72}
+      const key=max(nx*L[0]+ny*L[1]+nz*L[2],0),rim=max(nx*.97+ny*.2,0);
+      const near=dp[o]/max(mk[o],.001)-zb[o]-.01,sh=max(1-3.4*max(near,0),.25);
+      const l=(.44+.82*key+.18*rim)*inside*sh,sp2=26*key**16;
+      r0+=cr*l+sp2;g0+=cg*l+sp2;b0+=cb*l+sp2}
+    if(n<2)continue;
+    r0/=n;g0/=n;b0/=n;
+    const x=c*cw,y=R*ch,lum=(.3*r0+.59*g0+.11*b0)/255;
+    if(n>4){g.fillStyle=`rgb(${r0*.62|0},${g0*.62|0},${b0*.62|0})`;g.fillRect(x,y,cw+.6,ch+.6)}
+    g.fillStyle=`rgb(${min(r0*1.28+10,255)|0},${min(g0*1.28+10,255)|0},${min(b0*1.28+10,255)|0})`;
+    g.fillText(txt?txt[(c+R*5)%txt.length]:RAMP[min(floor(lum**.8*16),13)],x+cw/2,y+ch/2)}
+}
+let last=0,busy=0;
+function frame(now){
+  const dt=min((now-last)/1000||0,.08);
+  if(now-last>30){last=now;
+    if(!paused){T+=dt;if(!drag)yaw+=(spin+.1*sin(.35*T))*dt;spin*=.95;
+      gustV+=(-26*gust-3*gustV)*dt;gust+=gustV*dt;
+      if(T>7.5&&random()<dt*.45&&petals.length<26)shed(1)}
+    if(!paused||busy){busy=0;draw(paused?0:dt)}}
+  requestAnimationFrame(frame)}
+
+// ---- controls ----
+$('hues').insertAdjacentHTML('beforeend',Object.keys(HUES).map(h=>{const c=HUES[h];
+  return`<label title="${h}"><input type="radio" id="hue-${h}" name="hue" value="${h}" aria-label="${h}"${h===hue?' checked':''}><i style="--c:linear-gradient(rgb(${c[1]}),rgb(${c[0]}))"></i></label>`}).join(''));
+$('hues').onchange=e=>{hue=e.target.value;build(max(.78/scale,.0065));busy=1;try{history.replaceState(null,'','#'+hue)}catch{}};
+$('words').oninput=e=>{words=e.target.value.trim();busy=1};
+const setPause=p=>{paused=p;$('pause').textContent=p?'Play':'Pause';$('pause').setAttribute('aria-pressed',p)};setPause(paused);
+$('pause').onclick=()=>setPause(!paused);
+$('bar').onsubmit=e=>{e.preventDefault();document.activeElement.blur();T=0;petals=[];gust=gustV=0;setPause(false)};
+cv.onpointerdown=e=>{drag={x:e.clientX,far:0};cv.setPointerCapture(e.pointerId)};
+cv.onpointermove=e=>{if(!drag)return;const d=e.clientX-drag.x;drag.x=e.clientX;drag.far+=abs(d);yaw+=d*.009;spin=d*.12;busy=1};
+cv.onpointerup=e=>{if(drag&&drag.far<6&&!paused){const r=cv.getBoundingClientRect(),dir=e.clientX-r.left<r.width/2?1:-1;gustV+=dir*1.9;if(T>6)shed(6)}drag=null};
+cv.onpointercancel=()=>drag=null;
+const ro=new ResizeObserver(()=>{fit();busy=1});ro.observe(cv);
+document.fonts?.load('700 14px "JetBrains Mono"').then(()=>{if(g.font)busy=1}).catch(()=>{});
+fit();busy=1;requestAnimationFrame(frame);
+}
+</script>
+</body>
+</html>
